@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101418">
+<title>Light Control</title>
+<style>
+:root{--bg:#101418;--card:#1a2027;--ink:#eef2f5;--mute:#8a96a3;--line:#2a323b;--accent:#ffb400}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  min-height:100vh;display:flex;justify-content:center;padding:20px 16px 40px}
+main{width:100%;max-width:440px}
+h1{font-size:26px;margin:4px 0 2px}
+.sub{color:var(--mute);font-size:14px;margin:0 0 18px}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:4px 10px;border-radius:99px;background:var(--card);border:1px solid var(--line);margin-right:6px}
+.dot{width:9px;height:9px;border-radius:50%;background:#666}
+.ok{background:#2ecc71}.bad{background:#e74c3c}.wait{background:#f1c40f}
+
+.panel{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px;margin-top:16px}
+.leds{display:flex;justify-content:center;gap:26px;padding:14px 0 8px}
+.led{width:62px;height:62px;border-radius:50%;opacity:.18;transition:opacity .3s,box-shadow .3s}
+.led.r{background:#ff3b30}.led.g{background:#34c759}.led.o{background:#ff9500}
+.on .led{opacity:1}
+.on .led.r{box-shadow:0 0 28px #ff3b30}.on .led.g{box-shadow:0 0 28px #34c759}.on .led.o{box-shadow:0 0 28px #ff9500}
+.big{text-align:center;font-size:22px;font-weight:700;margin-top:10px}
+.facts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
+.fact{background:var(--bg);border-radius:12px;padding:10px 12px}
+.fact b{display:block;font-size:18px}
+.fact span{color:var(--mute);font-size:13px}
+
+.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:16px}
+button{font:inherit;font-weight:700;min-height:56px;border-radius:14px;border:2px solid var(--line);
+  background:var(--card);color:var(--ink);cursor:pointer}
+button.active{border-color:var(--accent);background:#2b2410;color:var(--accent)}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+
+details{margin-top:22px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px}
+summary{cursor:pointer;font-weight:600}
+label{display:block;font-size:13px;color:var(--mute);margin-top:12px}
+input{width:100%;font:16px system-ui,sans-serif;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);margin-top:4px}
+.save{width:100%;margin-top:14px;min-height:48px;background:var(--accent);color:#1a1300;border:0}
+.msg{color:var(--mute);font-size:13px;margin-top:10px;min-height:1em}
+</style>
+</head>
+<body>
+<main>
+  <h1>Light Control</h1>
+  <p class="sub">ESP32 · LDR · 3 LEDs</p>
+
+  <span class="pill"><span class="dot" id="brokerDot"></span><span id="brokerTxt">Not connected</span></span>
+  <span class="pill"><span class="dot" id="espDot"></span><span id="espTxt">ESP32: unknown</span></span>
+
+  <section class="panel">
+    <div class="leds" id="leds"><div class="led r"></div><div class="led g"></div><div class="led o"></div></div>
+    <div class="big" id="ledsTxt">—</div>
+    <div class="facts">
+      <div class="fact"><span>Mode</span><b id="modeTxt">—</b></div>
+      <div class="fact"><span>Room</span><b id="lightTxt">—</b></div>
+    </div>
+    <div class="modes">
+      <button data-mode="ON" disabled>ON</button>
+      <button data-mode="AUTO" disabled>AUTO</button>
+      <button data-mode="OFF" disabled>OFF</button>
+    </div>
+  </section>
+
+  <details id="settings">
+    <summary>Connection settings</summary>
+    <form id="form">
+      <label for="host">HiveMQ Cloud URL</label>
+      <input id="host" placeholder="xxxxxxxx.s1.eu.hivemq.cloud" autocomplete="off" required>
+      <label for="user">Username</label>
+      <input id="user" autocomplete="username" required>
+      <label for="pass">Password</label>
+      <input id="pass" type="password" autocomplete="current-password" required>
+      <button class="save" type="submit">Save &amp; connect</button>
+    </form>
+    <p class="msg" id="msg">Saved only in this phone's browser.</p>
+  </details>
+</main>
+
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+{
+  const TOPIC_CMD = "home/light/cmd";
+  const TOPIC_STATE = "home/light/state";
+  const TOPIC_STATUS = "home/light/status";
+  const KEY = "lightControlSettings";
+
+  const $ = id => document.getElementById(id);
+  const buttons = [...document.querySelectorAll("button[data-mode]")];
+  let client = null;
+
+  function setDot(el, cls) { el.className = "dot " + cls; }
+
+  function loadSettings() {
+    try { return JSON.parse(localStorage.getItem(KEY)) || null; } catch (e) { return null; }
+  }
+  function saveSettings(s) {
+    try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) {}
+  }
+
+  function showState(st) {
+    const on = st.leds === "ON";
+    $("leds").classList.toggle("on", on);
+    $("ledsTxt").textContent = on ? "LEDs are ON" : "LEDs are OFF";
+    $("modeTxt").textContent = st.mode || "—";
+    $("lightTxt").textContent = st.light === "DARK" ? "Dark" : st.light === "LIGHT" ? "Light" : "—";
+    buttons.forEach(b => b.classList.toggle("active", b.dataset.mode === st.mode));
+  }
+
+  function connect(s) {
+    if (client) { client.end(true); client = null; }
+    $("brokerTxt").textContent = "Connecting…";
+    setDot($("brokerDot"), "wait");
+
+    client = mqtt.connect("wss://" + s.host.trim() + ":8884/mqtt", {
+      username: s.user.trim(),
+      password: s.pass,
+      clientId: "phone-" + Math.random().toString(16).slice(2, 10),
+      reconnectPeriod: 3000,
+      connectTimeout: 10000
+    });
+
+    client.on("connect", () => {
+      $("brokerTxt").textContent = "Connected";
+      setDot($("brokerDot"), "ok");
+      buttons.forEach(b => b.disabled = false);
+      client.subscribe([TOPIC_STATE, TOPIC_STATUS]);
+      $("msg").textContent = "Connected. Settings saved on this phone.";
+      $("settings").open = false;
+    });
+
+    client.on("reconnect", () => {
+      $("brokerTxt").textContent = "Reconnecting…";
+      setDot($("brokerDot"), "wait");
+    });
+
+    client.on("close", () => {
+      $("brokerTxt").textContent = "Not connected";
+      setDot($("brokerDot"), "bad");
+      buttons.forEach(b => b.disabled = true);
+    });
+
+    client.on("error", err => {
+      $("msg").textContent = "Error: " + (err && err.message ? err.message : err);
+      $("settings").open = true;
+    });
+
+    client.on("message", (topic, payload) => {
+      const text = payload.toString();
+      if (topic === TOPIC_STATUS) {
+        const online = text === "online";
+        $("espTxt").textContent = online ? "ESP32 online" : "ESP32 offline";
+        setDot($("espDot"), online ? "ok" : "bad");
+      } else if (topic === TOPIC_STATE) {
+        try { showState(JSON.parse(text)); } catch (e) {}
+      }
+    });
+  }
+
+  buttons.forEach(b => b.addEventListener("click", () => {
+    if (client && client.connected) {
+      // retained: the ESP gets the last mode back after a reboot
+      client.publish(TOPIC_CMD, b.dataset.mode, { qos: 1, retain: true });
+    }
+  }));
+
+  $("form").addEventListener("submit", e => {
+    e.preventDefault();
+    const s = { host: $("host").value, user: $("user").value, pass: $("pass").value };
+    saveSettings(s);
+    connect(s);
+  });
+
+  const saved = loadSettings();
+  if (saved) {
+    $("host").value = saved.host; $("user").value = saved.user; $("pass").value = saved.pass;
+    connect(saved);
+  } else {
+    $("settings").open = true;
+  }
+}
+</script>
+</body>
+</html>
