@@ -69,12 +69,8 @@ input{width:100%;font:16px system-ui,sans-serif;padding:11px 12px;border-radius:
   <details id="settings">
     <summary>Connection settings</summary>
     <form id="form">
-      <label for="host">HiveMQ Cloud URL</label>
-      <input id="host" placeholder="xxxxxxxx.s1.eu.hivemq.cloud" autocomplete="off" required>
-      <label for="user">Username</label>
-      <input id="user" autocomplete="username" required>
-      <label for="pass">Password</label>
-      <input id="pass" type="password" autocomplete="current-password" required>
+      <label for="key">Device key (same as DEVICE_KEY in the ESP32 code)</label>
+      <input id="key" placeholder="lc-xxxxxxxxxxxx" autocomplete="off" autocapitalize="off" spellcheck="false" required>
       <button class="save" type="submit">Save &amp; connect</button>
     </form>
     <p class="msg" id="msg">Saved only in this phone's browser.</p>
@@ -84,10 +80,9 @@ input{width:100%;font:16px system-ui,sans-serif;padding:11px 12px;border-radius:
 <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
 {
-  const TOPIC_CMD = "home/light/cmd";
-  const TOPIC_STATE = "home/light/state";
-  const TOPIC_STATUS = "home/light/status";
-  const KEY = "lightControlSettings";
+  const BROKER_URL = "wss://broker.emqx.io:8084/mqtt";   // free public broker
+  const KEY = "lightControlKey";
+  let TOPIC_CMD = "", TOPIC_STATE = "", TOPIC_STATUS = "";
 
   const $ = id => document.getElementById(id);
   const buttons = [...document.querySelectorAll("button[data-mode]")];
@@ -95,11 +90,11 @@ input{width:100%;font:16px system-ui,sans-serif;padding:11px 12px;border-radius:
 
   function setDot(el, cls) { el.className = "dot " + cls; }
 
-  function loadSettings() {
-    try { return JSON.parse(localStorage.getItem(KEY)) || null; } catch (e) { return null; }
+  function loadKey() {
+    try { return localStorage.getItem(KEY) || ""; } catch (e) { return ""; }
   }
-  function saveSettings(s) {
-    try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) {}
+  function saveKey(k) {
+    try { localStorage.setItem(KEY, k); } catch (e) {}
   }
 
   function showState(st) {
@@ -111,14 +106,15 @@ input{width:100%;font:16px system-ui,sans-serif;padding:11px 12px;border-radius:
     buttons.forEach(b => b.classList.toggle("active", b.dataset.mode === st.mode));
   }
 
-  function connect(s) {
+  function connect(key) {
     if (client) { client.end(true); client = null; }
+    TOPIC_CMD = key + "/cmd";
+    TOPIC_STATE = key + "/state";
+    TOPIC_STATUS = key + "/status";
     $("brokerTxt").textContent = "Connecting…";
     setDot($("brokerDot"), "wait");
 
-    client = mqtt.connect("wss://" + s.host.trim() + ":8884/mqtt", {
-      username: s.user.trim(),
-      password: s.pass,
+    client = mqtt.connect(BROKER_URL, {
       clientId: "phone-" + Math.random().toString(16).slice(2, 10),
       reconnectPeriod: 3000,
       connectTimeout: 10000
@@ -129,7 +125,7 @@ input{width:100%;font:16px system-ui,sans-serif;padding:11px 12px;border-radius:
       setDot($("brokerDot"), "ok");
       buttons.forEach(b => b.disabled = false);
       client.subscribe([TOPIC_STATE, TOPIC_STATUS]);
-      $("msg").textContent = "Connected. Settings saved on this phone.";
+      $("msg").textContent = "Connected. Key saved on this phone.";
       $("settings").open = false;
     });
 
@@ -170,14 +166,15 @@ input{width:100%;font:16px system-ui,sans-serif;padding:11px 12px;border-radius:
 
   $("form").addEventListener("submit", e => {
     e.preventDefault();
-    const s = { host: $("host").value, user: $("user").value, pass: $("pass").value };
-    saveSettings(s);
-    connect(s);
+    const k = $("key").value.trim();
+    if (!k) return;
+    saveKey(k);
+    connect(k);
   });
 
-  const saved = loadSettings();
+  const saved = loadKey();
   if (saved) {
-    $("host").value = saved.host; $("user").value = saved.user; $("pass").value = saved.pass;
+    $("key").value = saved;
     connect(saved);
   } else {
     $("settings").open = true;
